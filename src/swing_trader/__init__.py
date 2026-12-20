@@ -1,0 +1,2 @@
+"""SEPA swing-trading platform."""
+

@@ -1,0 +1,23 @@
+[project]
+name = "swing-trader"
+version = "0.1.0"
+description = "Educational, modular SEPA swing-trading platform"
+requires-python = ">=3.12"
+dependencies = [
+    "alpaca-py",
+    "pandas",
+    "python-dotenv",
+    "python-telegram-bot",
+    "streamlit",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-cov",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
