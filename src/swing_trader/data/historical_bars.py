@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from enum import StrEnum
 import logging
@@ -12,9 +12,11 @@ from zoneinfo import ZoneInfo
 import exchange_calendars as xcals
 from alpaca.common.exceptions import APIError
 from alpaca.data import StockHistoricalDataClient
-from alpaca.data.enums import DataFeed
+from alpaca.data.enums import Adjustment, DataFeed
 from alpaca.data.requests import StockBarsRequest
 from alpaca.data.timeframe import TimeFrame
+
+from swing_trader.config import HISTORICAL_PRICE_ADJUSTMENT
 
 
 logger = logging.getLogger(__name__)
@@ -29,6 +31,14 @@ class RetrievalStatus(StrEnum):
     SUCCESS = "success"
     PARTIAL = "partial"
     FAILURE = "failure"
+
+
+@dataclass(frozen=True)
+class HistoricalDataConfiguration:
+    provider: str = "alpaca"
+    feed: str = "iex"
+    adjustment: str = HISTORICAL_PRICE_ADJUSTMENT
+    timeframe: str = "1Day"
 
 
 @dataclass(frozen=True)
@@ -64,6 +74,9 @@ class HistoricalBarsResult:
     status: RetrievalStatus
     symbols: Mapping[str, SymbolBarsResult]
     issues: tuple[str, ...] = ()
+    configuration: HistoricalDataConfiguration = field(
+        default_factory=HistoricalDataConfiguration
+    )
 
 
 def _utc_now() -> datetime:
@@ -124,6 +137,10 @@ class HistoricalBarsRetriever:
         self._client = client
         self._feed = feed
         self._batch_size = batch_size
+        self._configuration = HistoricalDataConfiguration(
+            feed=feed.value,
+            adjustment=HISTORICAL_PRICE_ADJUSTMENT,
+        )
         self._calendar = xcals.get_calendar("XNYS")
 
     def retrieve(
@@ -138,6 +155,7 @@ class HistoricalBarsRetriever:
                 status=RetrievalStatus.FAILURE,
                 symbols={},
                 issues=("No symbols were requested.",),
+                configuration=self._configuration,
             )
 
         normalized: list[str] = []
@@ -185,7 +203,11 @@ class HistoricalBarsRetriever:
         else:
             status = RetrievalStatus.FAILURE
 
-        return HistoricalBarsResult(status=status, symbols=result_symbols)
+        return HistoricalBarsResult(
+            status=status,
+            symbols=result_symbols,
+            configuration=self._configuration,
+        )
 
     def _expected_sessions(self, start: date, end: date) -> set[date]:
         return completed_trading_sessions(
@@ -210,6 +232,7 @@ class HistoricalBarsRetriever:
                 start=start,
                 end=end,
                 feed=self._feed,
+                adjustment=Adjustment(HISTORICAL_PRICE_ADJUSTMENT),
             )
             try:
                 response = self._client.get_stock_bars(request)
@@ -277,6 +300,7 @@ class HistoricalBarsRetriever:
                 start=start,
                 end=end,
                 feed=self._feed,
+                adjustment=Adjustment(HISTORICAL_PRICE_ADJUSTMENT),
             )
             try:
                 response = self._client.get_stock_bars(request)

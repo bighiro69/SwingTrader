@@ -5,6 +5,7 @@ from importlib import import_module
 __all__ = [
     "AlpacaMarketDataClient",
     "DailyBar",
+    "HistoricalDataConfiguration",
     "HistoricalBarsResult",
     "MarketDataAPIError",
     "MarketDataAuthenticationError",
@@ -21,7 +22,14 @@ def __getattr__(name: str):
 
     module_name = (
         ".historical_bars"
-        if name in {"DailyBar", "HistoricalBarsResult", "RetrievalStatus", "SymbolBarsResult"}
+        if name
+        in {
+            "DailyBar",
+            "HistoricalDataConfiguration",
+            "HistoricalBarsResult",
+            "RetrievalStatus",
+            "SymbolBarsResult",
+        }
         else ".alpaca_market_data"
     )
     module = import_module(module_name, __name__)

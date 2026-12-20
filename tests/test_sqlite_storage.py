@@ -5,12 +5,14 @@ import pytest
 
 from swing_trader.data.historical_bars import (
     DailyBar,
+    HistoricalDataConfiguration,
     HistoricalBarsResult,
     RetrievalStatus,
     SymbolBarsResult,
 )
 from swing_trader.storage import (
     DataIntegrityError,
+    DatasetConfigurationError,
     SQLiteDatabase,
     SQLiteHistoricalCandleRepository,
     StorageConfigurationError,
@@ -18,12 +20,20 @@ from swing_trader.storage import (
 )
 
 UTC = timezone.utc
+DATASET_CONFIGURATION = HistoricalDataConfiguration(
+    provider="alpaca",
+    feed="iex",
+    adjustment="split",
+)
 
 
 def create_repository(tmp_path) -> tuple[SQLiteDatabase, SQLiteHistoricalCandleRepository]:
     path = tmp_path / "market-data" / "history.sqlite"
     database = SQLiteDatabase(f"sqlite:///{path}")
-    repository = SQLiteHistoricalCandleRepository(database)
+    repository = SQLiteHistoricalCandleRepository(
+        database,
+        dataset_configuration=DATASET_CONFIGURATION,
+    )
     return database, repository
 
 
@@ -74,6 +84,7 @@ def test_database_initialization_creates_tables_and_indexes(tmp_path) -> None:
         "historical_candles",
         "candle_corrections",
         "historical_retrieval_coverage",
+        "historical_dataset_metadata",
     } <= tables
     assert "idx_historical_candles_timestamp" in indexes
     assert "idx_candle_corrections_symbol_timestamp" in indexes
@@ -116,14 +127,25 @@ def test_database_initialization_creates_tables_and_indexes(tmp_path) -> None:
         "detected_at",
         "source",
     } <= audit_columns
+    _, repository = create_repository(tmp_path)
+    metadata = repository.get_dataset_metadata()
+    assert metadata is not None
+    assert metadata.provider == "alpaca"
+    assert metadata.feed == "iex"
+    assert metadata.adjustment == "split"
+    assert metadata.timeframe == "1Day"
+    assert metadata.initialized_at.tzinfo is not None
 
 
 def test_single_and_multiple_symbol_insertion(tmp_path) -> None:
     _, repository = create_repository(tmp_path)
 
-    first = repository.upsert_many([candle()])
+    first = repository.upsert_many(
+        [candle()], configuration=DATASET_CONFIGURATION
+    )
     multi = repository.upsert_many(
-        [candle("MSFT", day=3), candle("AAPL", day=4)]
+        [candle("MSFT", day=3), candle("AAPL", day=4)],
+        configuration=DATASET_CONFIGURATION,
     )
 
     assert (first.inserted, first.updated, first.unchanged) == (1, 0, 0)
@@ -134,7 +156,9 @@ def test_single_and_multiple_symbol_insertion(tmp_path) -> None:
 def test_identical_upsert_does_not_update_or_audit(tmp_path) -> None:
     database, repository = create_repository(tmp_path)
     original = candle()
-    repository.upsert_many([original], source="alpaca")
+    repository.upsert_many(
+        [original], configuration=DATASET_CONFIGURATION, source="alpaca"
+    )
 
     with database.connection() as connection:
         before = connection.execute(
@@ -142,7 +166,9 @@ def test_identical_upsert_does_not_update_or_audit(tmp_path) -> None:
             ("AAPL",),
         ).fetchone()
 
-    summary = repository.upsert_many([original], source="alpaca")
+    summary = repository.upsert_many(
+        [original], configuration=DATASET_CONFIGURATION, source="alpaca"
+    )
 
     with database.connection() as connection:
         after = connection.execute(
@@ -157,10 +183,14 @@ def test_identical_upsert_does_not_update_or_audit(tmp_path) -> None:
 
 def test_corrected_candle_updates_and_records_previous_and_new_values(tmp_path) -> None:
     _, repository = create_repository(tmp_path)
-    repository.upsert_many([candle()], source="alpaca")
+    repository.upsert_many(
+        [candle()], configuration=DATASET_CONFIGURATION, source="alpaca"
+    )
     corrected = candle(close=11.25, volume=120.0, vwap=10.75)
 
-    summary = repository.upsert_many([corrected], source="alpaca-sip")
+    summary = repository.upsert_many(
+        [corrected], configuration=DATASET_CONFIGURATION, source="alpaca-sip"
+    )
 
     stored = repository.get_latest_candle("AAPL")
     audit = repository.get_correction_audit("AAPL")
@@ -177,7 +207,9 @@ def test_corrected_candle_updates_and_records_previous_and_new_values(tmp_path) 
 def test_identical_duplicates_in_one_batch_are_collapsed(tmp_path) -> None:
     _, repository = create_repository(tmp_path)
 
-    summary = repository.upsert_many([candle(), candle()])
+    summary = repository.upsert_many(
+        [candle(), candle()], configuration=DATASET_CONFIGURATION
+    )
 
     assert summary.inserted == 1
     assert len(repository.get_candles("AAPL")) == 1
@@ -187,7 +219,10 @@ def test_conflicting_duplicates_in_one_batch_are_rejected(tmp_path) -> None:
     _, repository = create_repository(tmp_path)
 
     with pytest.raises(DataIntegrityError, match="Conflicting duplicate candle"):
-        repository.upsert_many([candle(), candle(close=11.5)])
+        repository.upsert_many(
+            [candle(), candle(close=11.5)],
+            configuration=DATASET_CONFIGURATION,
+        )
 
     assert repository.get_candles("AAPL") == ()
 
@@ -206,7 +241,10 @@ def test_batch_failure_rolls_back_all_candle_writes(tmp_path) -> None:
         )
 
     with pytest.raises(StorageError, match="transaction failed"):
-        repository.upsert_many([candle("AAPL"), candle("MSFT")])
+        repository.upsert_many(
+            [candle("AAPL"), candle("MSFT")],
+            configuration=DATASET_CONFIGURATION,
+        )
 
     assert repository.get_candles(["AAPL", "MSFT"]) == ()
 
@@ -256,7 +294,8 @@ def test_date_range_queries_return_multiple_symbols_chronologically(tmp_path) ->
             candle("AAPL", day=3),
             candle("MSFT", day=4),
             candle("AAPL", day=5),
-        ]
+        ],
+        configuration=DATASET_CONFIGURATION,
     )
 
     filtered = repository.get_candles(
@@ -274,7 +313,10 @@ def test_date_range_queries_return_multiple_symbols_chronologically(tmp_path) ->
 def test_timestamps_are_normalized_and_retrieved_as_utc(tmp_path) -> None:
     database, repository = create_repository(tmp_path)
     local_timestamp = datetime.fromisoformat("2024-01-03T00:00:00-05:00")
-    repository.upsert_many([candle(timestamp=local_timestamp)])
+    repository.upsert_many(
+        [candle(timestamp=local_timestamp)],
+        configuration=DATASET_CONFIGURATION,
+    )
 
     stored = repository.get_latest_candle("AAPL")
     with database.connection() as connection:
@@ -303,7 +345,10 @@ def test_invalid_records_are_rejected_before_writing(tmp_path, invalid: DailyBar
     _, repository = create_repository(tmp_path)
 
     with pytest.raises(DataIntegrityError):
-        repository.upsert_many([candle("MSFT"), invalid])
+        repository.upsert_many(
+            [candle("MSFT"), invalid],
+            configuration=DATASET_CONFIGURATION,
+        )
 
     assert repository.get_candles(["AAPL", "MSFT"]) == ()
 
@@ -312,7 +357,10 @@ def test_conflicting_duplicate_batch_does_not_partially_write(tmp_path) -> None:
     _, repository = create_repository(tmp_path)
 
     with pytest.raises(DataIntegrityError):
-        repository.upsert_many([candle("MSFT"), candle("AAPL"), candle(close=11.75)])
+        repository.upsert_many(
+            [candle("MSFT"), candle("AAPL"), candle(close=11.75)],
+            configuration=DATASET_CONFIGURATION,
+        )
 
     assert repository.get_candles(["AAPL", "MSFT"]) == ()
 
@@ -354,7 +402,10 @@ def test_retrieval_coverage_metadata_is_persisted(tmp_path) -> None:
 
 def test_unstored_sessions_are_returned_as_retrieval_candidates(tmp_path) -> None:
     _, repository = create_repository(tmp_path)
-    repository.upsert_many([candle(day=3), candle(day=5)])
+    repository.upsert_many(
+        [candle(day=3), candle(day=5)],
+        configuration=DATASET_CONFIGURATION,
+    )
 
     candidates = repository.get_unstored_sessions(
         "AAPL", date(2024, 1, 3), date(2024, 1, 5)
@@ -365,13 +416,132 @@ def test_unstored_sessions_are_returned_as_retrieval_candidates(tmp_path) -> Non
 
 def test_data_persists_after_database_reconnection(tmp_path) -> None:
     database, repository = create_repository(tmp_path)
-    repository.upsert_many([candle()])
+    repository.upsert_many([candle()], configuration=DATASET_CONFIGURATION)
+    original_metadata = repository.get_dataset_metadata()
 
     reconnected_repository = SQLiteHistoricalCandleRepository(
         SQLiteDatabase(database.database_url)
     )
 
     assert reconnected_repository.get_latest_candle("AAPL") == candle()
+    assert reconnected_repository.get_dataset_metadata() == original_metadata
+
+
+@pytest.mark.parametrize(
+    "configuration",
+    [
+        HistoricalDataConfiguration(provider="alpaca", feed="iex", adjustment="raw"),
+        HistoricalDataConfiguration(provider="alpaca", feed="sip", adjustment="split"),
+        HistoricalDataConfiguration(
+            provider="alpaca",
+            feed="iex",
+            adjustment="split",
+            timeframe="1Hour",
+        ),
+    ],
+)
+def test_configuration_mismatches_reject_persistence_without_writes(
+    tmp_path,
+    configuration: HistoricalDataConfiguration,
+) -> None:
+    _, repository = create_repository(tmp_path)
+    repository.upsert_many(
+        [candle()], configuration=DATASET_CONFIGURATION
+    )
+    candles_before = repository.get_candles("AAPL")
+    metadata_before = repository.get_dataset_metadata()
+    result = HistoricalBarsResult(
+        status=RetrievalStatus.SUCCESS,
+        symbols={
+            "AAPL": SymbolBarsResult(
+                symbol="AAPL",
+                status=RetrievalStatus.SUCCESS,
+                bars=(candle(close=12.0),),
+            )
+        },
+        configuration=configuration,
+    )
+
+    with pytest.raises(DatasetConfigurationError, match="does not match"):
+        repository.persist_historical_result(
+            result, date(2024, 1, 3), date(2024, 1, 3)
+        )
+
+    assert repository.get_candles("AAPL") == candles_before
+    assert repository.get_dataset_metadata() == metadata_before
+
+
+def test_matching_configuration_allows_persistence(tmp_path) -> None:
+    _, repository = create_repository(tmp_path)
+    result = HistoricalBarsResult(
+        status=RetrievalStatus.SUCCESS,
+        symbols={
+            "AAPL": SymbolBarsResult(
+                symbol="AAPL",
+                status=RetrievalStatus.SUCCESS,
+                bars=(candle(),),
+            )
+        },
+        configuration=DATASET_CONFIGURATION,
+    )
+
+    summary = repository.persist_historical_result(
+        result, date(2024, 1, 3), date(2024, 1, 3)
+    )
+
+    assert summary.inserted == 1
+    assert len(repository.get_candles("AAPL")) == 1
+
+
+def test_populated_legacy_database_remains_unknown_and_is_not_overwritten(
+    tmp_path,
+) -> None:
+    database, repository = create_repository(tmp_path)
+    original = candle(close=11.0)
+    repository.upsert_many([original], configuration=DATASET_CONFIGURATION)
+    with database.transaction() as connection:
+        connection.execute("DELETE FROM historical_dataset_metadata WHERE id = 1")
+
+    legacy_repository = SQLiteHistoricalCandleRepository(
+        database,
+        dataset_configuration=DATASET_CONFIGURATION,
+    )
+
+    assert legacy_repository.get_dataset_metadata() is None
+    assert legacy_repository.get_latest_candle("AAPL") == original
+    with pytest.raises(DatasetConfigurationError, match="metadata is unknown"):
+        legacy_repository.persist_historical_result(
+            HistoricalBarsResult(
+                status=RetrievalStatus.SUCCESS,
+                symbols={
+                    "AAPL": SymbolBarsResult(
+                        symbol="AAPL",
+                        status=RetrievalStatus.SUCCESS,
+                        bars=(candle(close=12.0),),
+                    )
+                },
+                configuration=DATASET_CONFIGURATION,
+            ),
+            date(2024, 1, 3),
+            date(2024, 1, 3),
+        )
+    assert legacy_repository.get_latest_candle("AAPL") == original
+
+
+def test_direct_upsert_rejects_unknown_or_mismatched_configuration(tmp_path) -> None:
+    _, repository = create_repository(tmp_path)
+
+    with pytest.raises(DatasetConfigurationError, match="does not match"):
+        repository.upsert_many(
+            [candle()],
+            configuration=HistoricalDataConfiguration(
+                provider="alpaca",
+                feed="iex",
+                adjustment="raw",
+            ),
+        )
+
+    assert repository.get_candles("AAPL") == ()
 
 
 def test_database_url_rejects_non_sqlite_backends() -> None:

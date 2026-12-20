@@ -11,15 +11,21 @@ import sqlite3
 from pathlib import Path
 from typing import Iterator, Mapping, Sequence
 
-from swing_trader.config import PROJECT_ROOT, get_settings
+from swing_trader.config import (
+    HISTORICAL_PRICE_ADJUSTMENT,
+    PROJECT_ROOT,
+    get_settings,
+)
 from swing_trader.data.historical_bars import (
     DailyBar,
+    HistoricalDataConfiguration,
     HistoricalBarsResult,
     RetrievalStatus,
     completed_trading_sessions,
 )
 from swing_trader.storage.repository import (
     CoverageRecord,
+    DatasetMetadata,
     HistoricalCandleRepository,
     UpsertSummary,
 )
@@ -41,6 +47,10 @@ class StorageConfigurationError(StorageError):
 
 class DataIntegrityError(StorageError):
     """Incoming records conflict or violate persistence constraints."""
+
+
+class DatasetConfigurationError(StorageConfigurationError):
+    """Historical data configuration is unknown or conflicts with the dataset."""
 
 
 def _utc_isoformat(value: datetime) -> str:
@@ -72,6 +82,11 @@ def _database_path(database_url: str) -> Path:
 
     path = Path(configured_path).expanduser()
     return path if path.is_absolute() else PROJECT_ROOT / path
+
+
+def _default_dataset_configuration() -> HistoricalDataConfiguration:
+    settings = get_settings()
+    return HistoricalDataConfiguration(feed=settings.alpaca_data_feed)
 
 
 class SQLiteDatabase:
@@ -125,12 +140,58 @@ class SQLiteDatabase:
         finally:
             connection.close()
 
-    def initialize(self) -> None:
+    def initialize(
+        self,
+        configuration: HistoricalDataConfiguration | None = None,
+    ) -> None:
+        configuration = configuration or _default_dataset_configuration()
+        if configuration.adjustment != HISTORICAL_PRICE_ADJUSTMENT:
+            raise DatasetConfigurationError(
+                "New historical datasets must use the configured split adjustment."
+            )
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.transaction() as connection:
+                candle_table_exists = connection.execute(
+                    """
+                    SELECT 1 FROM sqlite_master
+                    WHERE type = 'table' AND name = 'historical_candles'
+                    """
+                ).fetchone() is not None
+                existing_candles = (
+                    connection.execute(
+                        "SELECT 1 FROM historical_candles LIMIT 1"
+                    ).fetchone()
+                    is not None
+                    if candle_table_exists
+                    else False
+                )
                 for statement in _SCHEMA_STATEMENTS:
                     connection.execute(statement)
+                has_metadata = connection.execute(
+                    "SELECT 1 FROM historical_dataset_metadata WHERE id = 1"
+                ).fetchone() is not None
+                if not has_metadata and not existing_candles:
+                    initialized_at = _utc_isoformat(datetime.now(UTC))
+                    connection.execute(
+                        """
+                        INSERT INTO historical_dataset_metadata (
+                            id, provider, feed, adjustment, timeframe, initialized_at
+                        ) VALUES (1, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            configuration.provider,
+                            configuration.feed,
+                            configuration.adjustment,
+                            configuration.timeframe,
+                            initialized_at,
+                        ),
+                    )
+                elif not has_metadata:
+                    logger.warning(
+                        "Historical candles exist without dataset metadata; "
+                        "treating the dataset configuration as unknown"
+                    )
         except OSError as exc:
             logger.error("Could not create the SQLite database directory")
             raise StorageError("Could not create the SQLite database directory") from exc
@@ -196,6 +257,16 @@ _SCHEMA_STATEMENTS = (
     CREATE INDEX IF NOT EXISTS idx_retrieval_coverage_symbol_range
     ON historical_retrieval_coverage(symbol, requested_start, requested_end)
     """,
+    """
+    CREATE TABLE IF NOT EXISTS historical_dataset_metadata (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        provider TEXT NOT NULL,
+        feed TEXT NOT NULL,
+        adjustment TEXT NOT NULL,
+        timeframe TEXT NOT NULL,
+        initialized_at TEXT NOT NULL
+    )
+    """,
 )
 
 
@@ -209,19 +280,28 @@ class _PreparedCandle:
 class SQLiteHistoricalCandleRepository(HistoricalCandleRepository):
     """SQLite implementation of the historical-candle repository contract."""
 
-    def __init__(self, database: SQLiteDatabase) -> None:
+    def __init__(
+        self,
+        database: SQLiteDatabase,
+        dataset_configuration: HistoricalDataConfiguration | None = None,
+    ) -> None:
         self._database = database
-        self._database.initialize()
+        self._dataset_configuration = (
+            dataset_configuration or _default_dataset_configuration()
+        )
+        self._database.initialize(self._dataset_configuration)
 
     def upsert_many(
         self,
         candles: Sequence[DailyBar],
         *,
+        configuration: HistoricalDataConfiguration,
         source: str | None = None,
     ) -> UpsertSummary:
         prepared = self._prepare_batch(candles)
         recorded_at = _utc_isoformat(datetime.now(UTC))
         with self._database.transaction() as connection:
+            self._verify_dataset_configuration(connection, configuration)
             return self._upsert_prepared(connection, prepared, source, recorded_at)
 
     def persist_historical_result(
@@ -249,6 +329,7 @@ class SQLiteHistoricalCandleRepository(HistoricalCandleRepository):
         recorded_at = _utc_isoformat(datetime.now(UTC))
 
         with self._database.transaction() as connection:
+            self._verify_dataset_configuration(connection, result.configuration)
             summary = self._upsert_prepared(connection, prepared, source, recorded_at)
             for symbol_result in result.symbols.values():
                 connection.execute(
@@ -356,6 +437,25 @@ class SQLiteHistoricalCandleRepository(HistoricalCandleRepository):
             ).fetchall()
         return tuple(_row_to_coverage(row) for row in rows)
 
+    def get_dataset_metadata(self) -> DatasetMetadata | None:
+        with self._database.connection() as connection:
+            row = connection.execute(
+                """
+                SELECT provider, feed, adjustment, timeframe, initialized_at
+                FROM historical_dataset_metadata
+                WHERE id = 1
+                """
+            ).fetchone()
+        if row is None:
+            return None
+        return DatasetMetadata(
+            provider=row["provider"],
+            feed=row["feed"],
+            adjustment=row["adjustment"],
+            timeframe=row["timeframe"],
+            initialized_at=_parse_utc(row["initialized_at"]),
+        )
+
     def get_correction_audit(self, symbol: str) -> tuple[Mapping[str, object], ...]:
         normalized = _normalize_symbol(symbol)
         with self._database.connection() as connection:
@@ -394,6 +494,45 @@ class SQLiteHistoricalCandleRepository(HistoricalCandleRepository):
                 )
             prepared_by_key[key] = prepared
         return tuple(prepared_by_key.values())
+
+    @staticmethod
+    def _verify_dataset_configuration(
+        connection: sqlite3.Connection,
+        configuration: HistoricalDataConfiguration,
+    ) -> None:
+        row = connection.execute(
+            """
+            SELECT provider, feed, adjustment, timeframe
+            FROM historical_dataset_metadata
+            WHERE id = 1
+            """
+        ).fetchone()
+        if row is None:
+            raise DatasetConfigurationError(
+                "Historical dataset metadata is unknown; refusing to write candles."
+            )
+        stored = (
+            row["provider"],
+            row["feed"],
+            row["adjustment"],
+            row["timeframe"],
+        )
+        incoming = (
+            configuration.provider,
+            configuration.feed,
+            configuration.adjustment,
+            configuration.timeframe,
+        )
+        if stored != incoming:
+            raise DatasetConfigurationError(
+                "Historical data configuration does not match the dataset "
+                "(provider, feed, adjustment, or timeframe mismatch); "
+                "refusing to write candles."
+            )
+        if configuration.adjustment != HISTORICAL_PRICE_ADJUSTMENT:
+            raise DatasetConfigurationError(
+                "Historical writes must use the configured split adjustment."
+            )
 
     def _upsert_prepared(
         self,

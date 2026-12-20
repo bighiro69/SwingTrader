@@ -4,6 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 from alpaca.common.exceptions import APIError
+from alpaca.data.enums import Adjustment
 import swing_trader.data.historical_bars as historical_bars
 from swing_trader.config import Settings
 from swing_trader.data import AlpacaMarketDataClient
@@ -69,9 +70,11 @@ def test_retrieves_one_symbol_and_normalizes_daily_bar() -> None:
     assert symbol_result.bars[0].trade_count == 25
     request = mock_sdk.get_stock_bars.call_args.args[0]
     assert request.symbol_or_symbols == ["AAPL"]
+    assert request.adjustment is Adjustment.SPLIT
     request_fields = request.to_request_fields()
     assert request_fields["start"] == "2024-01-03T00:00:00+00:00"
     assert request_fields["end"] == "2024-01-04T00:00:00+00:00"
+    assert request_fields["adjustment"] is Adjustment.SPLIT
 
 
 def test_retrieves_multiple_symbols_in_one_request() -> None:
@@ -89,6 +92,10 @@ def test_retrieves_multiple_symbols_in_one_request() -> None:
     assert set(result.symbols) == {"AAPL", "MSFT"}
     assert mock_sdk.get_stock_bars.call_count == 1
     assert mock_sdk.get_stock_bars.call_args.args[0].symbol_or_symbols == ["AAPL", "MSFT"]
+    assert (
+        mock_sdk.get_stock_bars.call_args.args[0].adjustment
+        is Adjustment.SPLIT
+    )
 
 
 def test_large_symbol_list_is_chunked_by_configured_batch_size() -> None:
@@ -365,6 +372,10 @@ def test_failed_batch_falls_back_to_individual_symbol_requests() -> None:
 
     assert result.status is RetrievalStatus.SUCCESS
     assert mock_sdk.get_stock_bars.call_count == 3
+    assert all(
+        call.args[0].adjustment is Adjustment.SPLIT
+        for call in mock_sdk.get_stock_bars.call_args_list
+    )
 
 
 def test_rate_limit_marks_batch_failed_without_retrying() -> None:

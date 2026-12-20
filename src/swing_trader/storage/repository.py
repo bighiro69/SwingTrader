@@ -6,6 +6,7 @@ from typing import Protocol, Sequence
 
 from swing_trader.data.historical_bars import (
     DailyBar,
+    HistoricalDataConfiguration,
     HistoricalBarsResult,
     RetrievalStatus,
 )
@@ -35,6 +36,15 @@ class CoverageRecord:
     recorded_at: datetime
 
 
+@dataclass(frozen=True)
+class DatasetMetadata:
+    provider: str
+    feed: str
+    adjustment: str
+    timeframe: str
+    initialized_at: datetime
+
+
 class HistoricalCandleRepository(Protocol):
     """Storage contract for historical candles, independent of the DB backend."""
 
@@ -42,6 +52,7 @@ class HistoricalCandleRepository(Protocol):
         self,
         candles: Sequence[DailyBar],
         *,
+        configuration: HistoricalDataConfiguration,
         source: str | None = None,
     ) -> UpsertSummary: ...
 
@@ -71,3 +82,5 @@ class HistoricalCandleRepository(Protocol):
     ) -> tuple[date, ...]: ...
 
     def get_coverage_records(self, symbol: str) -> tuple[CoverageRecord, ...]: ...
+
+    def get_dataset_metadata(self) -> DatasetMetadata | None: ...
