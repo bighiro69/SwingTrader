@@ -77,6 +77,37 @@ def _date_boundary(value: date, *, end_exclusive: bool = False) -> datetime:
     return datetime.combine(boundary_date, time.min, tzinfo=UTC)
 
 
+def completed_trading_sessions(
+    start: date,
+    end: date,
+    *,
+    now: datetime | None = None,
+    calendar=None,
+) -> set[date]:
+    if not isinstance(start, date) or isinstance(start, datetime):
+        raise ValueError("start must be a calendar date, not a datetime")
+    if not isinstance(end, date) or isinstance(end, datetime):
+        raise ValueError("end must be a calendar date, not a datetime")
+    if start > end:
+        raise ValueError("start must be on or before end")
+
+    calendar = calendar or xcals.get_calendar("XNYS")
+    now = now or _utc_now()
+    today_new_york = now.astimezone(NEW_YORK).date()
+    sessions = calendar.sessions_in_range(start.isoformat(), end.isoformat())
+    completed: set[date] = set()
+    for session in sessions:
+        session_date = session.date()
+        if session_date > today_new_york:
+            continue
+        if session_date == today_new_york:
+            session_close = calendar.session_close(session).to_pydatetime()
+            if now < session_close:
+                continue
+        completed.add(session_date)
+    return completed
+
+
 class HistoricalBarsRetriever:
     """Fetch and validate daily bars using an existing Alpaca data client."""
 
@@ -157,25 +188,12 @@ class HistoricalBarsRetriever:
         return HistoricalBarsResult(status=status, symbols=result_symbols)
 
     def _expected_sessions(self, start: date, end: date) -> set[date]:
-        start_date = start
-        end_date = end
-        start_label = start_date.isoformat()
-        end_label = end_date.isoformat()
-        sessions = self._calendar.sessions_in_range(start_label, end_label)
-        now = _utc_now()
-        today_new_york = now.astimezone(NEW_YORK).date()
-        expected: set[date] = set()
-
-        for session in sessions:
-            session_date = session.date()
-            if session_date > today_new_york:
-                continue
-            if session_date == today_new_york:
-                session_close = self._calendar.session_close(session).to_pydatetime()
-                if now < session_close:
-                    continue
-            expected.add(session_date)
-        return expected
+        return completed_trading_sessions(
+            start,
+            end,
+            now=_utc_now(),
+            calendar=self._calendar,
+        )
 
     def _fetch_symbols(
         self,

@@ -60,6 +60,23 @@ Expected sessions use the XNYS calendar, so weekends, holidays, early closes, an
 
 The SDK paginates bar responses, and the client batches up to 100 symbols and stops sending later batches after a rate-limit response. However, the mock test suite does not verify actual Alpaca multi-symbol limits, server pagination, rate-limit behavior, feed permissions, or real endpoint behavior. Verify those with valid Alpaca credentials and the selected feed before relying on broad retrievals.
 
+## SQLite historical-data storage
+
+`DATABASE_URL` configures the local SQLite file. The default is `sqlite:///swing_trader.db`, resolved relative to the project root; absolute file paths can also use the `sqlite:////absolute/path/database.sqlite` form. The parent directory is created when the repository initializes. SQLite memory URLs and other database URL schemes are not supported by this initial backend.
+
+```python
+from datetime import date
+from swing_trader.data import AlpacaMarketDataClient
+from swing_trader.storage import SQLiteDatabase, SQLiteHistoricalCandleRepository
+
+market_data = AlpacaMarketDataClient()
+result = market_data.get_daily_bars(["AAPL", "MSFT"], date(2024, 1, 1), date(2024, 1, 31))
+repository = SQLiteHistoricalCandleRepository(SQLiteDatabase())
+repository.persist_historical_result(result, date(2024, 1, 1), date(2024, 1, 31), source="alpaca")
+```
+
+The storage repository persists candles, correction audit entries, and Stage 3 coverage/validation metadata separately from market-data retrieval. `missing_sessions` remains distinct from unverified edge sessions; no coverage is marked complete without a listing-history source. `get_unstored_sessions` returns exchange sessions without locally stored candles as retrieval candidates, not proof that data is missing for a listed stock.
+
 ## Project layout
 
 - `src/swing_trader/config.py`: environment and application configuration
