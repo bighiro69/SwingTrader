@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 
 from dotenv import load_dotenv
@@ -9,13 +9,19 @@ load_dotenv()
 
 @dataclass(frozen=True)
 class Settings:
-    alpaca_api_key: str = os.getenv("ALPACA_API_KEY", "")
-    alpaca_api_secret: str = os.getenv("ALPACA_API_SECRET", "")
-    alpaca_paper: bool = os.getenv("ALPACA_PAPER", "true").lower() == "true"
-    alpaca_data_feed: str = os.getenv("ALPACA_DATA_FEED", "iex")
-    telegram_bot_token: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
-    telegram_chat_id: str = os.getenv("TELEGRAM_CHAT_ID", "")
-    database_url: str = os.getenv("DATABASE_URL", "sqlite:///swing_trader.db")
+    alpaca_api_key: str = field(default_factory=lambda: os.getenv("ALPACA_API_KEY", "").strip())
+    alpaca_api_secret: str = field(default_factory=lambda: os.getenv("ALPACA_API_SECRET", "").strip())
+    alpaca_paper: bool = field(
+        default_factory=lambda: os.getenv("ALPACA_PAPER", "true").strip().lower() == "true"
+    )
+    alpaca_data_feed: str = field(
+        default_factory=lambda: os.getenv("ALPACA_DATA_FEED", "iex").strip().lower()
+    )
+    telegram_bot_token: str = field(default_factory=lambda: os.getenv("TELEGRAM_BOT_TOKEN", "").strip())
+    telegram_chat_id: str = field(default_factory=lambda: os.getenv("TELEGRAM_CHAT_ID", "").strip())
+    database_url: str = field(
+        default_factory=lambda: os.getenv("DATABASE_URL", "sqlite:///swing_trader.db").strip()
+    )
 
 
 def get_settings() -> Settings:
