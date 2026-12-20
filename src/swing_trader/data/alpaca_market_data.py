@@ -1,4 +1,6 @@
 import logging
+from datetime import date
+from typing import Sequence
 
 from alpaca.common.exceptions import APIError
 from alpaca.data import StockHistoricalDataClient
@@ -6,6 +8,11 @@ from alpaca.data.enums import DataFeed
 from alpaca.data.requests import StockLatestQuoteRequest
 
 from swing_trader.config import Settings, get_settings
+from swing_trader.data.historical_bars import (
+    DEFAULT_SYMBOL_BATCH_SIZE,
+    HistoricalBarsResult,
+    HistoricalBarsRetriever,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -94,6 +101,22 @@ class AlpacaMarketDataClient:
 
         logger.info("Alpaca market-data connectivity check succeeded")
         return True
+
+    def get_daily_bars(
+        self,
+        symbols: str | Sequence[str],
+        start: date,
+        end: date,
+        *,
+        batch_size: int = DEFAULT_SYMBOL_BATCH_SIZE,
+    ) -> HistoricalBarsResult:
+        """Retrieve and validate completed daily OHLCV bars for one or more symbols."""
+        retriever = HistoricalBarsRetriever(
+            client=self._client,
+            feed=self.feed,
+            batch_size=batch_size,
+        )
+        return retriever.retrieve(symbols=symbols, start=start, end=end)
 
 
 def main() -> None:

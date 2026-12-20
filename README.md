@@ -21,7 +21,7 @@ pytest
 2. Copy `.env.example` to `.env`.
 3. Set `ALPACA_API_KEY` and `ALPACA_API_SECRET`.
 4. Keep `ALPACA_PAPER=true`. The market-data client is read-only and does not submit orders.
-5. Set `ALPACA_DATA_FEED=iex` for standard IEX data or `sip` if your Alpaca subscription provides SIP data.
+5. Set `ALPACA_DATA_FEED=iex` for IEX-only data or `sip` if your Alpaca account has SIP entitlement. SIP access may require an eligible subscription. IEX data is exchange-specific, not consolidated US-market coverage. Feed permission and symbol coverage depend on the Alpaca account and plan.
 
 Credentials are read only from environment variables and a local `.env` file. Do not commit `.env`.
 
@@ -32,6 +32,33 @@ python -m swing_trader.data.alpaca_market_data
 ```
 
 The verification requests only the latest quote for `AAPL`. It does not retrieve historical data or place trades.
+
+## Historical daily bars
+
+Use the same read-only Alpaca market-data client to request one symbol or a list of symbols:
+
+```python
+from datetime import date
+from swing_trader.data import AlpacaMarketDataClient
+
+client = AlpacaMarketDataClient()
+result = client.get_daily_bars(
+    ["AAPL", "MSFT", "NVDA"],
+    start=date(2024, 1, 1),
+    end=date(2024, 3, 31),
+)
+
+print(result.status)
+for symbol, symbol_result in result.symbols.items():
+    print(symbol, symbol_result.status, len(symbol_result.bars), symbol_result.issues)
+    print(symbol_result.completeness_established, symbol_result.coverage_notes)
+```
+
+Date bounds are inclusive. Large requests are split into batches of up to 100 symbols by default; pass `batch_size` from 1 to 100 to use smaller batches. Returned `DailyBar` records have UTC-aware timestamps and OHLCV values, with VWAP and trade count when available. Per-symbol results identify invalid data; overall results distinguish retrieval success, partial success, and failure.
+
+Expected sessions use the XNYS calendar, so weekends, holidays, early closes, and an in-progress current session are handled without fabricating candles. `missing_sessions` contains only gaps strictly between returned bars. Sessions before the first returned bar and after the last returned bar are listed separately as `unverified_leading_sessions` and `unverified_trailing_sessions`; when no bars are returned, expected sessions are listed as `unverified_sessions`. `completeness_established` remains false because the project does not have a reliable listing-history source. Unverified edge dates are not treated as missing, and a successful retrieval status does not certify complete historical coverage.
+
+The SDK paginates bar responses, and the client batches up to 100 symbols and stops sending later batches after a rate-limit response. However, the mock test suite does not verify actual Alpaca multi-symbol limits, server pagination, rate-limit behavior, feed permissions, or real endpoint behavior. Verify those with valid Alpaca credentials and the selected feed before relying on broad retrievals.
 
 ## Project layout
 

@@ -5,6 +5,7 @@ description = "Educational, modular SEPA swing-trading platform"
 requires-python = ">=3.12"
 dependencies = [
     "alpaca-py",
+    "exchange-calendars>=4.5",
     "pandas",
     "python-dotenv",
     "python-telegram-bot",
