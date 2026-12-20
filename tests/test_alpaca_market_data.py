@@ -3,6 +3,7 @@ from unittest.mock import Mock
 import pytest
 from alpaca.common.exceptions import APIError
 
+import swing_trader.config as config
 from swing_trader.config import Settings
 from swing_trader.data.alpaca_market_data import (
     AlpacaMarketDataClient,
@@ -11,6 +12,25 @@ from swing_trader.data.alpaca_market_data import (
     MarketDataConfigurationError,
     MarketDataConnectionError,
 )
+
+
+def test_settings_load_dotenv_from_configured_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    dotenv_file = tmp_path / ".env"
+    dotenv_file.write_text(
+        "ALPACA_API_KEY=test-key\nALPACA_API_SECRET=test-secret\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config, "ENV_FILE", dotenv_file)
+    monkeypatch.delenv("ALPACA_API_KEY", raising=False)
+    monkeypatch.delenv("ALPACA_API_SECRET", raising=False)
+
+    config.load_environment()
+    settings = config.get_settings()
+
+    assert settings.alpaca_api_key == "test-key"
+    assert settings.alpaca_api_secret == "test-secret"
 
 
 def paper_settings(**overrides: str) -> Settings:

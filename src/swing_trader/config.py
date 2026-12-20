@@ -1,10 +1,19 @@
 from dataclasses import dataclass, field
 import os
+from pathlib import Path
 
 from dotenv import load_dotenv
 
 
-load_dotenv()
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+ENV_FILE = PROJECT_ROOT / ".env"
+
+
+def load_environment() -> None:
+    load_dotenv(dotenv_path=ENV_FILE)
+
+
+load_environment()
 
 
 @dataclass(frozen=True)
