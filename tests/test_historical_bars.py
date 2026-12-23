@@ -1,14 +1,14 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 from alpaca.common.exceptions import APIError
-from alpaca.data.enums import Adjustment
+from alpaca.data.enums import Adjustment, DataFeed
 import swing_trader.data.historical_bars as historical_bars
 from swing_trader.config import Settings
 from swing_trader.data import AlpacaMarketDataClient
-from swing_trader.data.historical_bars import RetrievalStatus
+from swing_trader.data.historical_bars import HistoricalBarsRetriever, RetrievalStatus
 
 UTC = timezone.utc
 
@@ -419,3 +419,35 @@ def test_one_symbol_api_failure_does_not_invalidate_other_symbol() -> None:
     assert result.status is RetrievalStatus.PARTIAL
     assert result.symbols["AAPL"].status is RetrievalStatus.SUCCESS
     assert result.symbols["MSFT"].status is RetrievalStatus.FAILURE
+
+
+def test_sip_request_is_explicit_and_end_is_clamped_to_alpaca_delay():
+    mock_sdk = Mock()
+    close = datetime(2025, 1, 10, 21, 0, tzinfo=UTC)
+    now = close + timedelta(minutes=15)
+    mock_sdk.get_stock_bars.return_value = response(AAPL=[make_bar(
+        timestamp=datetime(2025, 1, 10, 5, 0, tzinfo=UTC))])
+    retriever = HistoricalBarsRetriever(mock_sdk, DataFeed.SIP, now_provider=lambda: now)
+
+    result = retriever.retrieve("AAPL", date(2025, 1, 10), date(2025, 1, 10))
+
+    request = mock_sdk.get_stock_bars.call_args.args[0]
+    fields = request.to_request_fields()
+    assert fields["feed"] is DataFeed.SIP
+    assert fields["end"] == close.isoformat()
+    assert result.request_end_at == close
+    assert result.retrieved_at == now
+    assert result.configuration.feed == "sip"
+    assert result.configuration.availability_delay_seconds == 900
+
+
+def test_sip_request_refuses_naive_clock_and_too_short_configured_delay():
+    mock_sdk = Mock()
+    with pytest.raises(ValueError, match="cannot be shorter"):
+        HistoricalBarsRetriever(mock_sdk, DataFeed.SIP,
+            availability_delay=timedelta(minutes=14))
+    retriever = HistoricalBarsRetriever(mock_sdk, DataFeed.SIP,
+        now_provider=lambda: datetime(2025, 1, 10, 21, 15))
+    with pytest.raises(ValueError, match="timezone-aware"):
+        retriever.retrieve("AAPL", date(2025, 1, 10), date(2025, 1, 10))
+    mock_sdk.get_stock_bars.assert_not_called()

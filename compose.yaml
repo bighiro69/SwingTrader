@@ -1,0 +1,53 @@
+name: swingtrader
+
+services:
+  dashboard:
+    build: .
+    image: swingtrader:local
+    command: ["streamlit", "run", "src/swing_trader/dashboard/app.py", "--server.address=0.0.0.0", "--server.port=8501", "--server.headless=true"]
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:${DASHBOARD_PORT:-8501}:8501"
+    environment:
+      SWINGTRADER_DATABASE_PATH: /var/lib/swingtrader/research.sqlite
+      SWINGTRADER_BACKTEST_DATABASE_PATH: /var/lib/swingtrader/research.sqlite
+      STREAMLIT_SERVER_ENABLE_CORS: "true"
+      STREAMLIT_SERVER_ENABLE_XSRF_PROTECTION: "true"
+    volumes:
+      - swingtrader-data:/var/lib/swingtrader
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3).read()"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+  research-runner:
+    build: .
+    image: swingtrader:local
+    profiles: ["job"]
+    command: ["daily-research.json", "--database", "/var/lib/swingtrader/research.sqlite", "--feed", "${ALPACA_DATA_FEED:-sip}", "--wait-for-session"]
+    init: true
+    restart: "no"
+    stop_grace_period: 90s
+    environment:
+      ALPACA_API_KEY: ${ALPACA_API_KEY:-}
+      ALPACA_API_SECRET: ${ALPACA_API_SECRET:-}
+      ALPACA_DATA_FEED: ${ALPACA_DATA_FEED:-sip}
+      ALPACA_SIP_DELAY_MINUTES: ${ALPACA_SIP_DELAY_MINUTES:-15}
+      ALPACA_PAPER: "true"
+      FINNHUB_API_KEY: ${FINNHUB_API_KEY:-}
+      FINNHUB_REQUESTS_PER_MINUTE: ${FINNHUB_REQUESTS_PER_MINUTE:-60}
+      SEC_USER_AGENT: ${SEC_USER_AGENT:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      RESEARCH_MAX_SYMBOLS: ${RESEARCH_MAX_SYMBOLS:-250}
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - swingtrader-data:/var/lib/swingtrader
+
+volumes:
+  swingtrader-data:
+    name: ${SWINGTRADER_VOLUME_NAME:-swingtrader-data}

@@ -168,6 +168,10 @@ class SQLiteDatabase:
                 )
                 for statement in _SCHEMA_STATEMENTS:
                     connection.execute(statement)
+                coverage_columns = {row["name"] for row in connection.execute(
+                    "PRAGMA table_info(historical_retrieval_coverage)").fetchall()}
+                if "source_retrieved_at" not in coverage_columns:
+                    connection.execute("ALTER TABLE historical_retrieval_coverage ADD COLUMN source_retrieved_at TEXT")
                 has_metadata = connection.execute(
                     "SELECT 1 FROM historical_dataset_metadata WHERE id = 1"
                 ).fetchone() is not None
@@ -339,8 +343,8 @@ class SQLiteHistoricalCandleRepository(HistoricalCandleRepository):
                         completeness_established, missing_sessions,
                         unverified_leading_sessions, unverified_trailing_sessions,
                         unverified_sessions, validation_issues, coverage_notes,
-                        provider, recorded_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        provider, recorded_at, source_retrieved_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         symbol_result.symbol,
@@ -356,6 +360,7 @@ class SQLiteHistoricalCandleRepository(HistoricalCandleRepository):
                         json.dumps(symbol_result.coverage_notes, separators=(",", ":")),
                         source,
                         recorded_at,
+                        _utc_isoformat(result.retrieved_at) if result.retrieved_at else None,
                     ),
                 )
         return summary
@@ -428,7 +433,7 @@ class SQLiteHistoricalCandleRepository(HistoricalCandleRepository):
                        completeness_established, missing_sessions,
                        unverified_leading_sessions, unverified_trailing_sessions,
                        unverified_sessions, validation_issues, coverage_notes,
-                       provider, recorded_at
+                       provider, recorded_at, source_retrieved_at
                 FROM historical_retrieval_coverage
                 WHERE symbol = ?
                 ORDER BY recorded_at ASC, id ASC
@@ -718,4 +723,5 @@ def _row_to_coverage(row: sqlite3.Row) -> CoverageRecord:
         coverage_notes=tuple(json.loads(row["coverage_notes"])),
         provider=row["provider"],
         recorded_at=_parse_utc(row["recorded_at"]),
+        source_retrieved_at=_parse_utc(row["source_retrieved_at"]) if row["source_retrieved_at"] else None,
     )

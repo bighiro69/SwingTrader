@@ -5,12 +5,26 @@ description = "Educational, modular SEPA swing-trading platform"
 requires-python = ">=3.12"
 dependencies = [
     "alpaca-py",
+    "certifi",
     "exchange-calendars>=4.5",
     "pandas",
     "python-dotenv",
     "python-telegram-bot",
     "streamlit",
 ]
+
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project.scripts]
+swing-trader-backtest = "swing_trader.backtest.cli:main"
+swing-trader-component-study = "swing_trader.backtest.component_cli:main"
+swing-trader-prepare-dataset = "swing_trader.backtest.prepare_dataset:main"
+swing-trader-intel = "swing_trader.trader_intelligence.cli:main"
+swing-trader-research = "swing_trader.research.cli:main"
+swing-trader-research-scheduler = "swing_trader.research.scheduler:main"
+swing-trader-db = "swing_trader.storage.backup_cli:main"
 
 [project.optional-dependencies]
 dev = [

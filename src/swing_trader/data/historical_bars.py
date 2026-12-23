@@ -39,6 +39,15 @@ class HistoricalDataConfiguration:
     feed: str = "iex"
     adjustment: str = HISTORICAL_PRICE_ADJUSTMENT
     timeframe: str = "1Day"
+    availability_delay_seconds: int | None = None
+
+    def __post_init__(self) -> None:
+        delay = self.availability_delay_seconds
+        if delay is None:
+            delay = 900 if self.feed.lower() == "sip" else 0
+            object.__setattr__(self, "availability_delay_seconds", delay)
+        if delay < 0:
+            raise ValueError("availability_delay_seconds must be nonnegative")
 
 
 @dataclass(frozen=True)
@@ -77,6 +86,8 @@ class HistoricalBarsResult:
     configuration: HistoricalDataConfiguration = field(
         default_factory=HistoricalDataConfiguration
     )
+    request_end_at: datetime | None = None
+    retrieved_at: datetime | None = None
 
 
 def _utc_now() -> datetime:
@@ -129,17 +140,33 @@ class HistoricalBarsRetriever:
         client: StockHistoricalDataClient,
         feed: DataFeed,
         batch_size: int = DEFAULT_SYMBOL_BATCH_SIZE,
+        *,
+        now_provider=None,
+        sip_minimum_query_delay: timedelta = timedelta(minutes=15),
+        availability_delay: timedelta | None = None,
+        rate_limiter=None,
     ) -> None:
         if not 1 <= batch_size <= MAX_SYMBOLS_PER_REQUEST:
             raise ValueError(
                 f"batch_size must be between 1 and {MAX_SYMBOLS_PER_REQUEST}"
             )
         self._client = client
+        if rate_limiter is None:
+            from swing_trader.data.rate_limit import shared_provider_limiter
+            rate_limiter = shared_provider_limiter("alpaca_historical", 200)
+        self._rate_limiter = rate_limiter
         self._feed = feed
         self._batch_size = batch_size
+        self._now_provider = now_provider or _utc_now
+        self._sip_minimum_query_delay = sip_minimum_query_delay
+        configured_delay = (availability_delay if availability_delay is not None
+            else (timedelta(minutes=15) if feed.value == "sip" else timedelta(0)))
+        if feed.value == "sip" and configured_delay < sip_minimum_query_delay:
+            raise ValueError("SIP availability delay cannot be shorter than Alpaca's 15-minute requirement")
         self._configuration = HistoricalDataConfiguration(
             feed=feed.value,
             adjustment=HISTORICAL_PRICE_ADJUSTMENT,
+            availability_delay_seconds=int(configured_delay.total_seconds()),
         )
         self._calendar = xcals.get_calendar("XNYS")
 
@@ -157,6 +184,10 @@ class HistoricalBarsRetriever:
                 issues=("No symbols were requested.",),
                 configuration=self._configuration,
             )
+        if not isinstance(start, date) or isinstance(start, datetime) or not isinstance(end, date) or isinstance(end, datetime):
+            raise ValueError("start and end must be calendar dates, not datetimes")
+        if start > end:
+            raise ValueError("start must be on or before end")
 
         normalized: list[str] = []
         seen_symbols: set[str] = set()
@@ -182,11 +213,20 @@ class HistoricalBarsRetriever:
 
         request_start = _date_boundary(start)
         request_end = _date_boundary(end, end_exclusive=True)
+        now = self._now_provider()
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("historical retrieval clock must return a timezone-aware timestamp")
+        now = now.astimezone(UTC)
+        if self._feed.value == "sip":
+            permitted_end = now - self._sip_minimum_query_delay
+            # Date-only ranges use an exclusive midnight boundary. For the current
+            # session, clamp it to a timestamp that is already 15 minutes historical.
+            request_end = min(request_end, permitted_end)
         if request_start >= request_end:
-            raise ValueError("start must be on or before end")
+            raise ValueError("requested SIP range does not contain data at least 15 minutes old")
 
         if normalized:
-            expected_sessions = self._expected_sessions(start, end)
+            expected_sessions = self._expected_sessions(start, end, now=now)
             fetched = self._fetch_symbols(normalized, request_start, request_end)
             for symbol in normalized:
                 failures[symbol] = self._validate_symbol(
@@ -207,13 +247,15 @@ class HistoricalBarsRetriever:
             status=status,
             symbols=result_symbols,
             configuration=self._configuration,
+            request_end_at=request_end,
+            retrieved_at=now,
         )
 
-    def _expected_sessions(self, start: date, end: date) -> set[date]:
+    def _expected_sessions(self, start: date, end: date, *, now: datetime | None = None) -> set[date]:
         return completed_trading_sessions(
             start,
             end,
-            now=_utc_now(),
+            now=now or self._now_provider(),
             calendar=self._calendar,
         )
 
@@ -235,6 +277,7 @@ class HistoricalBarsRetriever:
                 adjustment=Adjustment(HISTORICAL_PRICE_ADJUSTMENT),
             )
             try:
+                self._rate_limiter.wait()
                 response = self._client.get_stock_bars(request)
             except APIError as exc:
                 if exc.status_code in (401, 403, 429):

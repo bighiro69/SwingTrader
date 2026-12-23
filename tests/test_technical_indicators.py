@@ -323,6 +323,42 @@ def test_stage3_coverage_and_validation_information_is_preserved(tmp_path) -> No
     assert "Listing history is unavailable." in snapshot.data_quality.coverage_notes
 
 
+def test_point_in_time_calculation_ignores_future_coverage_records(tmp_path) -> None:
+    repository = create_repository(tmp_path)
+    as_of = date(2024, 12, 31)
+    sessions = trading_sessions(as_of, 20)
+    insert_series(repository, "AAPL", sessions, lambda index: 10.0 + index)
+    repository.persist_historical_result(
+        HistoricalBarsResult(
+            status=RetrievalStatus.PARTIAL,
+            symbols={
+                "AAPL": SymbolBarsResult(
+                    symbol="AAPL",
+                    status=RetrievalStatus.PARTIAL,
+                    issues=("Retrieved after the historical cutoff.",),
+                    coverage_notes=("Future coverage record.",),
+                )
+            },
+        ),
+        sessions[0],
+        as_of,
+        source="alpaca",
+    )
+    now = datetime.now(UTC)
+    cutoff = now - timedelta(days=1)
+
+    snapshot = TechnicalIndicatorEngine(
+        repository, now_provider=lambda: now
+    ).calculate(
+        "AAPL",
+        as_of=as_of,
+        availability_as_of=cutoff,
+    ).results["AAPL"]
+
+    assert "Future coverage record." not in snapshot.data_quality.coverage_notes
+    assert "Retrieved after the historical cutoff." not in snapshot.data_quality.validation_issues
+
+
 def test_benchmark_returns_require_exact_matching_endpoint_dates(tmp_path) -> None:
     repository = create_repository(tmp_path)
     as_of = date(2024, 12, 31)

@@ -5,6 +5,12 @@ from importlib import import_module
 __all__ = [
     "AlpacaMarketDataClient",
     "DailyBar",
+    "FinnhubAPIError",
+    "FinnhubConfigurationError",
+    "FinnhubConnectionError",
+    "FinnhubEarningsProvider",
+    "FinnhubProviderError",
+    "FinnhubResponseError",
     "HistoricalDataConfiguration",
     "HistoricalBarsResult",
     "MarketDataAPIError",
@@ -12,6 +18,12 @@ __all__ = [
     "MarketDataConfigurationError",
     "MarketDataConnectionError",
     "RetrievalStatus",
+    "SECAPIError",
+    "SECConfigurationError",
+    "SECConnectionError",
+    "SECEDGARClient",
+    "SECProviderError",
+    "SECResponseError",
     "SymbolBarsResult",
 ]
 
@@ -29,6 +41,26 @@ def __getattr__(name: str):
             "HistoricalBarsResult",
             "RetrievalStatus",
             "SymbolBarsResult",
+        }
+        else ".finnhub_earnings"
+        if name
+        in {
+            "FinnhubAPIError",
+            "FinnhubConfigurationError",
+            "FinnhubConnectionError",
+            "FinnhubEarningsProvider",
+            "FinnhubProviderError",
+            "FinnhubResponseError",
+        }
+        else ".sec_edgar"
+        if name
+        in {
+            "SECAPIError",
+            "SECConfigurationError",
+            "SECConnectionError",
+            "SECEDGARClient",
+            "SECProviderError",
+            "SECResponseError",
         }
         else ".alpaca_market_data"
     )

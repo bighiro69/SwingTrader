@@ -67,6 +67,7 @@ class TechnicalIndicatorSnapshot:
     symbol: str
     as_of: date | None
     sma: Mapping[int, IndicatorValue]
+    sma_200_20_sessions_ago: IndicatorValue
     high_52_week: IndicatorValue
     low_52_week: IndicatorValue
     distance_from_52_week_high_pct: IndicatorValue
@@ -121,6 +122,7 @@ class TechnicalIndicatorEngine:
         symbols: str | Sequence[str],
         *,
         as_of: date | None = None,
+        availability_as_of: datetime | None = None,
     ) -> IndicatorBatchResult:
         now = self._now_provider()
         if now.tzinfo is None or now.utcoffset() is None:
@@ -129,6 +131,16 @@ class TechnicalIndicatorEngine:
         requested_as_of = today if as_of is None else self._validate_date(as_of)
         if requested_as_of > today:
             raise ValueError("as_of must not be in the future")
+        if availability_as_of is not None and (
+            availability_as_of.tzinfo is None
+            or availability_as_of.utcoffset() is None
+        ):
+            raise ValueError("availability_as_of must be timezone-aware")
+        data_cutoff = (
+            availability_as_of.astimezone(UTC)
+            if availability_as_of is not None
+            else None
+        )
 
         requested_symbols = [symbols] if isinstance(symbols, str) else list(symbols)
         normalized_symbols = tuple(
@@ -188,6 +200,7 @@ class TechnicalIndicatorEngine:
                 lookback_start,
                 requested_as_of,
                 ingestion_issues.get(symbol, ()),
+                data_cutoff,
             )
             results[symbol] = self._calculate_symbol(
                 symbol,
@@ -314,6 +327,7 @@ class TechnicalIndicatorEngine:
         lookback_start: date,
         as_of: date,
         ingestion_issues: Sequence[str],
+        availability_as_of: datetime | None,
     ) -> IndicatorDataQuality:
         expected = tuple(day for day in expected_sessions if day <= as_of)
         observed = sorted(bars)
@@ -322,6 +336,10 @@ class TechnicalIndicatorEngine:
             for record in coverage_records
             if record.requested_end >= lookback_start
             and record.requested_start <= as_of
+            and (
+                availability_as_of is None
+                or record.recorded_at <= availability_as_of
+            )
         )
 
         if observed:
@@ -415,6 +433,7 @@ class TechnicalIndicatorEngine:
                 symbol=symbol,
                 as_of=None,
                 sma=sma,
+                sma_200_20_sessions_ago=_unavailable(empty_reason),
                 high_52_week=unavailable,
                 low_52_week=unavailable,
                 distance_from_52_week_high_pct=unavailable,
@@ -437,6 +456,13 @@ class TechnicalIndicatorEngine:
             )
             for period in SMA_PERIODS
         }
+        sma_200_20_sessions_ago = self._window_average(
+            bars,
+            sessions[:-20],
+            200,
+            "close",
+            "200-session SMA 20 sessions ago",
+        )
         high_52_week = self._window_extreme(
             bars, sessions, 252, "high", "52-week high", max
         )
@@ -487,6 +513,7 @@ class TechnicalIndicatorEngine:
             symbol=symbol,
             as_of=effective_as_of,
             sma=sma,
+            sma_200_20_sessions_ago=sma_200_20_sessions_ago,
             high_52_week=high_52_week,
             low_52_week=low_52_week,
             distance_from_52_week_high_pct=distance_from_high,

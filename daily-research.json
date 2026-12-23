@@ -1,0 +1,17 @@
+{
+  "symbols": [
+    "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "AVGO", "BRK.B", "JPM",
+    "V", "MA", "LLY", "XOM", "UNH", "COST", "WMT", "PG", "JNJ", "ORCL",
+    "NFLX", "CRM", "ABBV", "BAC", "HD", "KO", "MRK", "CVX", "CSCO", "AMD",
+    "PEP", "TMO", "ACN", "MCD", "ABT", "IBM", "LIN", "WFC", "GE", "NOW",
+    "CAT", "INTU", "DIS", "QCOM", "TXN", "AMGN", "PM", "ISRG", "GS", "RTX", "UBER"
+  ],
+  "market_regime_configuration": "sip_proxy_research",
+  "sector_reference_symbols": ["XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"],
+  "schedule": {"enabled": false, "poll_seconds": 30},
+"schedule": {
+  "enabled": true,
+  "poll_seconds": 30
+  }
+}
+

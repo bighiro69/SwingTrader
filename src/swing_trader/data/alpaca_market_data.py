@@ -1,5 +1,5 @@
 import logging
-from datetime import date
+from datetime import date, timedelta
 from typing import Sequence
 
 from alpaca.common.exceptions import APIError
@@ -13,6 +13,7 @@ from swing_trader.data.historical_bars import (
     HistoricalBarsResult,
     HistoricalBarsRetriever,
 )
+from swing_trader.data.rate_limit import shared_provider_limiter
 
 
 logger = logging.getLogger(__name__)
@@ -115,6 +116,10 @@ class AlpacaMarketDataClient:
             client=self._client,
             feed=self.feed,
             batch_size=batch_size,
+            availability_delay=timedelta(
+                minutes=self.settings.alpaca_sip_delay_minutes if self.feed.value == "sip" else 0
+            ),
+            rate_limiter=shared_provider_limiter("alpaca_historical", self.settings.alpaca_requests_per_minute),
         )
         return retriever.retrieve(symbols=symbols, start=start, end=end)
 

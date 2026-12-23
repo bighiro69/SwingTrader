@@ -3,8 +3,17 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .env
+.env.*
+!.env.example
 *.db
 *.sqlite
 *.sqlite3
+*.sqlite-*
+*.db-*
+*.sqlite.backup
+*.db.backup
+runtime-data/
+backups/
+datasets/
 .DS_Store
 
